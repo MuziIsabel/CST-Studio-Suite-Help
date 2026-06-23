@@ -239,7 +239,10 @@ def search(
     params: list = [fts_query]
 
     if module_filter:
-        sql += f" AND fts.module = ?"
+        # Case-insensitive: stored module names come from config.json with fixed
+        # casing (Python, 3D, VBA_3D, ...), but user input is free-form, so
+        # `--module python` must match the `Python` module.
+        sql += f" AND LOWER(fts.module) = LOWER(?)"
         params.append(module_filter)
 
     sql += f" ORDER BY bm25({TABLE_CHUNKS_FTS}) LIMIT ?"
@@ -270,8 +273,12 @@ def search(
         # Boost: query token in heading_path
         if any(tok in heading_lc for tok in q_tokens):
             base += boost_heading
-        # Boost: inferred module match
-        if inferred_module and module.lower() == inferred_module.lower():
+        # Boost: inferred module match. Use a case-insensitive PREFIX test so a
+        # hint of "VBA" matches the real namespaced modules VBA_3D / VBA_DES
+        # (reference.md documents the intent as `vba/宏 → VBA_*`). The other
+        # hints (Python, PCB, 3D, ...) already equal their stored module name,
+        # so startswith is a no-op for them.
+        if inferred_module and module.lower().startswith(inferred_module.lower()):
             base += boost_module
 
         snippet = _make_snippet(r["text"] or "", q_tokens, int(search_cfg.get("snippet_max_chars", 240)))
@@ -344,7 +351,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Search the local CST help index.")
     parser.add_argument("query", help="Search query (English or Chinese).")
     parser.add_argument("--top", type=int, default=None, help="Number of hits (default: config search.default_top, usually 8).")
-    parser.add_argument("--module", help="Restrict to one module (e.g. 3D, Python, VBA_3D).")
+    parser.add_argument("--module",
+                        help="Restrict to one module, case-insensitive (e.g. 3D, python, VBA_3D).")
     parser.add_argument("--json", action="store_true", help="Emit JSON.")
     parser.add_argument("--db", help="Override index DB path.")
     args = parser.parse_args()

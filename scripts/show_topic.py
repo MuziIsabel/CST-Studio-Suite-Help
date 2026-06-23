@@ -140,7 +140,8 @@ def main() -> int:
     g.add_argument("--chunk-id", type=int, help="Show a single chunk by id.")
     g.add_argument("--topic-id", type=int, help="Show a full topic by id.")
     parser.add_argument("--context-chunks", type=int, default=0,
-                        help="With --chunk-id: include N neighbor chunks from the same topic.")
+                        help="With --chunk-id: include N neighbor chunks from the same topic. "
+                             "With --topic-id: render only the first N chunks (0 = all).")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of Markdown.")
     args = parser.parse_args()
 
@@ -196,6 +197,10 @@ def main() -> int:
     if topic is None:
         print(f"No topic with id {args.topic_id}.", file=sys.stderr)
         return 1
+    # --context-chunks caps the topic to its first N chunks (by chunk_index,
+    # which _load_topic already sorts by). 0 (default) renders the whole topic.
+    if args.context_chunks > 0:
+        chunks = chunks[: args.context_chunks]
     if args.json:
         payload = {
             "kind": "topic",

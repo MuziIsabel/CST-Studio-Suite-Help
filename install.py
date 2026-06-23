@@ -43,6 +43,7 @@ import search  # noqa: E402
 from _common import (  # noqa: E402
     CONFIG_PATH,
     DATA_DIR,
+    configure_text_output,
     load_config,
 )
 
@@ -104,6 +105,10 @@ def run_selftest() -> list[dict]:
 
 
 def main() -> int:
+    # install.py prints em dashes and CJK example text; reconfigure stdout/stderr
+    # to UTF-8 first so it never crashes on a legacy Windows code page. Every
+    # other CLI does the same at the top of its main().
+    configure_text_output()
     parser = argparse.ArgumentParser(
         description="Set up the CST Studio Suite Help Skill: locate CST, build "
                     "the index, and self-test.",
