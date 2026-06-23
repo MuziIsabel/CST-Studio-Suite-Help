@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Generated index (built per-user from their CST install; never commit)
+data/cst_help_*.sqlite
+data/*.sqlite-journal
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+# OS junk
+.DS_Store
+Thumbs.db
