@@ -1,7 +1,7 @@
-# CST Help Reference
+# CST Studio Suite Help — Reference
 
-Technical reference for the `cst-help` Skill: source corpus layout, parser rules,
-SQLite/FTS5 schema, query strategy, and ranking.
+Technical reference for the `cst-studio-suite-help` Skill: source corpus layout,
+parser rules, SQLite/FTS5 schema, query strategy, and ranking.
 
 ## Source Corpus
 
@@ -170,8 +170,10 @@ Notes:
 
 ## Reproducibility & Safety
 
-- The generated `cst_help_2023.sqlite` lives only in
-  `C:\Users\78539\.cursor\skills\cst-help\data\` and is never committed.
+- The generated `cst_help_<version>.sqlite` lives only in
+  `~/.cursor/skills/cst-studio-suite-help/data/` (the user's own machine) and is
+  never committed; each user builds it from their own CST install via
+  `install.py`.
 - The original CST install directory is read-only; the indexer never writes to
   it and never copies vendor files into the repo.
 - A rebuild replaces the database atomically (write to temp file, then

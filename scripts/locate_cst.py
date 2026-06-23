@@ -132,6 +132,27 @@ def _probe_common_parents() -> list[Path]:
     return hits
 
 
+def extract_version(help_root: Path) -> str:
+    """Parse the CST version string from a help-root path.
+
+    CST installs at `...\\CST Studio Suite <YEAR>\\Online Help`, so we walk up
+    from `help_root` looking for a `CST Studio Suite *` ancestor and return the
+    trailing token (e.g. "2023"). Returns the string "unknown" if no version
+    token is found — the install still proceeds with a generic sqlite filename.
+    """
+    cur = help_root.resolve()
+    for _ in range(6):  # Online Help -> CST Studio Suite <YEAR> is at most ~2 levels up
+        name = cur.name
+        if name.lower().startswith("cst studio suite"):
+            token = name[len("cst studio suite"):].strip()
+            if token:
+                return token
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return "unknown"
+
+
 def locate(explicit: str | None) -> tuple[Path | None, list[str]]:
     """Return (resolved_path, notes). Path is None if nothing valid was found."""
     notes: list[str] = []
