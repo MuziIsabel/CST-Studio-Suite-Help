@@ -86,6 +86,15 @@ def load_config() -> dict[str, Any]:
             "boost_title_token": 1.5,
             "boost_heading_path": 1.0,
             "boost_module_inferred": 1.0,
+            # Symbol rerank (C-lite). topic-level is the workhorse: face methods
+            # GetFaceIdFromPoint (chunk 14142) and PickFaceFromId (chunk 14136)
+            # share topic 2385 but live in different chunks — only the topic
+            # boost co-locates them. These live in defaults (not user config) so
+            # existing config.json files get them via shallow-merge; read with
+            # search_cfg.get(key) so a stale config still works.
+            "boost_symbol_topic": 6.0,
+            "boost_symbol_chunk": 4.0,
+            "boost_method_in_text": 5.0,
         },
     }
     if CONFIG_PATH.exists():

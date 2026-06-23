@@ -7,6 +7,9 @@ data/cst_help_*.sqlite
 data/*.sqlite-journal
 data/*.sqlite-wal
 data/*.sqlite-shm
+# Generated API symbol sidecar (emitted by build_index.py, same as the .sqlite)
+data/symbols.json
+data/symbols.json.tmp
 
 # OS junk
 .DS_Store

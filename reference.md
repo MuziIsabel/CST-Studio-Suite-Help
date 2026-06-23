@@ -137,6 +137,31 @@ Notes:
 - `digest` enables future incremental rebuild without changing the parser
   contract (the schema is stable; only the build mode changes).
 
+### Build artifact: `data/symbols.json`
+
+Not a SQL table — a JSON sidecar written atomically with the DB swap (write to
+`symbols.json.tmp`, then `os.replace`, both before the DB `os.replace` so a
+failed build leaves neither artifact). Extracted via `SYMBOL_RE` in
+`build_index.py`, scoped to `VBA_3D` + `VBA_DES` only. The Python module is
+omitted on purpose: its chunks are tutorial prose with no `cst.*` dotted API
+symbols (validated: 0 across 153 chunks). Each entry:
+
+```json
+{"symbol": "GetFaceIdFromPoint", "module": "VBA_3D",
+ "topic_id": 2385, "chunk_id": 14142, "title": "Pick Object"}
+```
+
+The regex uses a **dual anchor**: `Name(` (normal call form) **or**
+`Name <type> Returns` (doc-table form, e.g. `GetNumberOfPickedFaces int
+Returns ...` has no paren). Without the type-keyword anchor, those methods
+would be missed. Loaded into memory by `search.py` (`load_symbols`, lru-cached)
+for glob-based anti-phantom recall + the symbol rerank. Only emitted on a full
+(unfiltered) build; `--limit`/`--module` partial builds skip it (a partial
+symbol set would silently break anti-phantom recall). Gitignored, same as the
+`.sqlite`. A first run after upgrading requires a rebuild to emit it; until
+then `load_symbols()` returns empty dicts and search degrades gracefully to
+pre-C-lite behavior.
+
 ## Query Strategy
 
 1. Normalize query (trim, collapse whitespace).
@@ -151,13 +176,36 @@ Notes:
    - `材料` → `material`
    - `监视器` → `monitor`
 3. Build FTS5 query: OR of quoted phrases plus individual tokens.
-4. Rank by `bm25(chunks_fts)` plus light boosts:
-   - title exact match: +3.0
+4. **Symbol recall (C-lite).** If the query is API-shaped — contains a method-like
+   identifier (`GetFaceIdFromPoint`), names an intent verb (`获取`/`拾取`/...), or
+   mentions a **geometry** entity (`面`/`边`/`曲线`/...) — analyze it into
+   intents × entities (`analyze_query` in `search.py`), generate glob patterns
+   (e.g. `获取面id` → `Get*Face*`, `Get*Picked*Face*`, `Get*NumberOf*Face*`), and
+   match them against `data/symbols.json` (the real CST method names extracted
+   from VBA_3D/VBA_DES chunks at build time). Only real symbols survive —
+   anti-phantom: a pattern like `Get*Length*` that matches no real symbol yields
+   nothing. Matched symbols are OR-ed into the FTS query (so the right chunks
+   are recalled at all) **and** feed the symbol rerank below. Concept entities
+   (`端口`/`材料`/`边界`/`监视器`/`导线`) fire this path only when paired with an
+   intent verb, so a bare `离散端口` / `waveguide port` stays a concept query for
+   FTS + TERM_MAP.
+5. Rank by `bm25(chunks_fts)` plus boosts:
+   - title exact phrase match: +3.0
    - title token match: +1.5
    - heading_path match: +1.0
    - module preference when inferred from query
      (`python`→Python module, `vba`/`宏`→VBA_*, `pcb`→PCB, `3d`→3D): +1.0
-5. Return top N hits, each with `id` (chunk id), `topic_id`, `module`, `title`,
+   - **topic contains a matched symbol: +6.0** (workhorse — the face methods
+     `GetFaceIdFromPoint` (chunk 14142) and `PickFaceFromId` (chunk 14136) share
+     topic 2385 "Pick Object" but live in different chunks; only the topic boost
+     co-locates them)
+   - **chunk contains a matched symbol: +4.0** (secondary, only when the chunk's
+     topic was not itself matched)
+   - **exact matched method name in the chunk text: +5.0** (stacks on top of
+     the topic/chunk boost; the strongest single per-row signal)
+   - **short / title-only chunk (<80 chars): −2.0** (demotes 60-char nav
+     fragments that otherwise ride title-token matches to the top)
+6. Return top N hits, each with `id` (chunk id), `topic_id`, `module`, `title`,
    `heading_path`, `snippet` (first ~240 chars around best match), `local_path`.
 
 ## Ranking Caveats

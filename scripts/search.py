@@ -23,13 +23,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import sys
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (  # noqa: E402
+    DATA_DIR,
     TABLE_CHUNKS,
     TABLE_CHUNKS_FTS,
     TABLE_TOPICS,
@@ -102,6 +106,17 @@ TERM_MAP: dict[str, str] = {
     "结果": "result",
     "导出": "export",
     "导入": "import",
+    # VBA API geometry IDs. These are redundant anchors once the combinatorial
+    # intent×entity expansion in analyze_query() is online (P1a), but kept so
+    # these high-frequency queries never regress to 0 hits even if that path
+    # is bypassed. Length → GetCurveLimit, NOT GetCurveLength (CST's real name).
+    "面id": "face id GetFaceIdFromPoint PickFaceFromId GetPickedFaceByIndex",
+    "面 id": "face id GetFaceIdFromPoint PickFaceFromId",
+    "边id": "edge id GetEdgeIdFromPoint PickEdgeFromId",
+    "边 id": "edge id GetEdgeIdFromPoint PickEdgeFromId",
+    "顶点id": "vertex id GetVertexIdFromPoint ChangeVertexId",
+    "顶点 id": "vertex id GetVertexIdFromPoint",
+    "曲线长度": "GetCurveLimit curve limit",
     # Misc UI
     "导航树": "navigation tree",
     "历史": "history",
@@ -139,6 +154,164 @@ def infer_module(query: str) -> str | None:
         if pat.search(query):
             return module
     return None
+
+
+# --- Combinatorial Chinese intent expansion (C-lite) ----------------------
+# Two small tables (intent verbs × geometry entities) generalize over the flat
+# TERM_MAP: instead of hand-listing every Chinese phrase, we recognize the
+# user's intent and the entity they mean, then generate glob patterns to match
+# real CST method names from data/symbols.json. Only symbols that actually
+# exist survive (anti-phantom).
+
+@dataclass
+class QueryAnalysis:
+    intents: set[str] = field(default_factory=set)    # {"get","pick","set",...}
+    entities: set[str] = field(default_factory=set)   # {"face","edge","curve",...}
+    weak_hints: set[str] = field(default_factory=set)  # property words, rerank only
+    module_hint: str | None = None
+    has_chinese: bool = False
+    is_api_like: bool = False
+
+
+INTENT_PATTERNS: dict[str, list[str]] = {
+    "get":    ["获取", "取得", "得到", "查询", "读取", "返回", "求", "拿到", "get", "return"],
+    "pick":   ["拾取", "选中", "选择", "pick", "select"],
+    "set":    ["设置", "修改", "改变", "指定", "set", "assign", "modify"],
+    "create": ["创建", "新建", "生成", "建立", "create", "new"],
+    "delete": ["删除", "移除", "delete", "remove"],
+    "change": ["改变", "更换", "替换", "change"],
+    "export": ["导出", "输出", "export"],
+}
+
+ENTITY_MAP: dict[str, list[str]] = {
+    "face":     ["面", "表面", "face"],
+    "edge":     ["边", "棱", "edge"],
+    "vertex":   ["顶点", "vertex"],
+    "point":    ["点", "point"],
+    "curve":    ["曲线", "curve"],
+    "solid":    ["实体", "solid", "shape"],
+    "brick":    ["长方体", "brick"],
+    "wire":     ["导线", "wire"],
+    "port":     ["端口", "port"],
+    "material": ["材料", "material"],
+    "boundary": ["边界", "boundary"],
+    "monitor":  ["监视器", "monitor"],
+}
+
+# Geometry entities (face/edge/vertex/point/curve/solid/brick) map almost
+# exclusively to API method names, so their presence alone is a strong signal
+# the user wants the API. Concept entities (port/material/boundary/monitor/wire)
+# are ambiguous — "离散端口" / "waveguide port" are concept queries that FTS +
+# TERM_MAP already handle, so we only fire the symbol path for them when the
+# user also named an intent verb (e.g. "获取端口名"). This prevents a bare
+# concept-entity query from injecting 24 Port* symbols and swamping the real
+# Waveguide Port / Discrete Port hits.
+GEOMETRY_ENTITIES = frozenset({"face", "edge", "vertex", "point", "curve", "solid", "brick"})
+CONCEPT_ENTITIES = frozenset({"port", "material", "boundary", "monitor", "wire"})
+
+# Property words are NOT used to generate method-name patterns — that would
+# create phantoms (e.g. 长度 → Length → GetCurveLength, which doesn't exist;
+# CST uses GetCurveLimit). They only feed weak_hints for future rerank use.
+PROPERTY_HINTS: dict[str, list[str]] = {
+    "id":         ["id", "编号", "序号", "标识"],
+    "length":     ["长度", "limit", "length"],
+    "area":       ["面积", "area"],
+    "coordinate": ["坐标", "位置", "coordinate", "position"],
+    "number":     ["数量", "个数", "number", "count"],
+}
+
+# Verb prefix → glob prefixes. "get" yields two shapes because picked-count
+# methods live under GetPicked*/GetNumberOf*.
+_PREFIX: dict[str, list[str]] = {
+    "get":    ["Get", "Get*Picked*", "Get*NumberOf*"],
+    "pick":   ["Pick"],
+    "set":    ["Set"],
+    "change": ["Change"],
+    "create": ["Create"],
+    "delete": ["Delete"],
+    "export": ["Export"],
+}
+
+
+def analyze_query(query: str) -> QueryAnalysis:
+    ql = query.lower()
+    intents = {i for i, kws in INTENT_PATTERNS.items() if any(k.lower() in ql for k in kws)}
+    entities = {e for e, kws in ENTITY_MAP.items() if any(k.lower() in ql for k in kws)}
+    weak = {c for c, kws in PROPERTY_HINTS.items() if any(k.lower() in ql for k in kws)}
+    return QueryAnalysis(
+        intents=intents,
+        entities=entities,
+        weak_hints=weak,
+        module_hint=infer_module(query),
+        has_chinese=bool(re.search(r"[\u4e00-\u9fff]", query)),
+        is_api_like=bool(re.search(r"\b(Get|Pick|Set|Change)[A-Z]\w+", query)),
+    )
+
+
+def build_symbol_patterns(analysis: QueryAnalysis) -> list[str]:
+    """Generate glob patterns (PascalCase) from intent × entity. Wide recall —
+    anti-phantom happens later in match_symbols() against real symbol names.
+    """
+    if not analysis.entities:
+        return []
+    prefixes: set[str] = set()
+    for intent in analysis.intents & _PREFIX.keys():
+        prefixes.update(_PREFIX[intent])
+    # No intent recognized but entity present → default to getters (commonest).
+    if not prefixes:
+        prefixes = {"Get", "Get*Picked*", "Get*NumberOf*"}
+    caps = [e.capitalize() for e in analysis.entities]
+    return [f"{p}*{c}*" for p in prefixes for c in caps]
+
+
+# --- symbols.json loader + glob matcher -----------------------------------
+
+@lru_cache(maxsize=1)
+def load_symbols() -> tuple[dict[str, list[int]], dict[str, list[int]], dict[str, str]]:
+    """Load data/symbols.json into lookup maps.
+
+    Returns (symbol -> [chunk_ids], symbol -> [topic_ids], symbol_lc -> symbol).
+    A missing file returns empty dicts — search then degrades gracefully to
+    pre-C-lite behavior (no symbol rerank, no crash). Run build_index.py to
+    regenerate the sidecar.
+    """
+    path = DATA_DIR / "symbols.json"
+    if not path.exists():
+        return {}, {}, {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}, {}, {}
+    sym_chunks: dict[str, list[int]] = {}
+    sym_topics: dict[str, list[int]] = {}
+    sym_lc: dict[str, str] = {}
+    for entry in data:
+        sym = entry["symbol"]
+        sym_chunks.setdefault(sym, []).append(entry["chunk_id"])
+        sym_topics.setdefault(sym, []).append(entry["topic_id"])
+        sym_lc[sym.lower()] = sym
+    return sym_chunks, sym_topics, sym_lc
+
+
+def match_symbols(patterns: list[str]) -> list[str]:
+    """Glob patterns against known symbol names (case-insensitive). Returns
+    real symbol names only — anti-phantom by construction: a pattern that
+    matches no real symbol (e.g. Get*Length*) yields nothing.
+    """
+    if not patterns:
+        return []
+    _chunks, _topics, sym_lc = load_symbols()
+    if not sym_lc:
+        return []
+    hits: list[str] = []
+    seen: set[str] = set()
+    for p in patterns:
+        p_lc = p.lower()
+        for lc, sym in sym_lc.items():
+            if lc not in seen and fnmatch.fnmatch(lc, p_lc):
+                seen.add(lc)
+                hits.append(sym)
+    return sorted(hits)
 
 
 # --- FTS query construction ----------------------------------------------
@@ -206,12 +379,49 @@ def search(
 
     inferred_module = infer_module(query)
 
+    # C-lite: analyze the query and, if it is Chinese / API-like / mentions a
+    # geometry entity, match glob patterns against the real CST method names
+    # in data/symbols.json. Matched symbols do two jobs: (1) get OR-ed into the
+    # FTS query so the right chunks are recalled at all, and (2) drive the
+    # topic-level rerank below (the workhorse that flips PickFace face id).
+    analysis = analyze_query(query)
+    # Gate the symbol path. Geometry entities (face/edge/curve/...) map almost
+    # exclusively to API method names, so their presence alone is an API signal.
+    # Concept entities (port/material/boundary/monitor/wire) are ambiguous: a
+    # bare "离散端口" / "waveguide port" is a concept query FTS + TERM_MAP
+    # already handle, so we only fire for them when the user also named an
+    # intent verb or an API-like identifier. This keeps Port* symbol injection
+    # from swamping real Waveguide/Discrete Port concept hits.
+    use_symbols = (
+        analysis.is_api_like
+        or analysis.intents
+        or bool(analysis.entities & GEOMETRY_ENTITIES)
+    )
+    matched_symbols: list[str] = []
+    if use_symbols:
+        matched_symbols = match_symbols(build_symbol_patterns(analysis))
+    if matched_symbols:
+        sym_clauses = " OR ".join(f'"{_fts_escape_phrase(s)}"' for s in matched_symbols[:8])
+        fts_query = f"({fts_query}) OR {sym_clauses}"
+
+    # Resolve matched symbols → sets of chunk/topic ids for the rerank loop.
+    sym_chunks_map, sym_topics_map, _ = load_symbols()
+    boost_topic_ids: set[int] = set()
+    boost_chunk_ids: set[int] = set()
+    for s in matched_symbols:
+        boost_topic_ids.update(sym_topics_map.get(s, []))
+        boost_chunk_ids.update(sym_chunks_map.get(s, []))
+    matched_symbols_lc = {s.lower() for s in matched_symbols}
+
     # FTS5 bm25 returns smaller (more negative) = better. We negate so larger
     # score = better, then add boosts as positive deltas.
     boost_title_exact = float(search_cfg.get("boost_title_exact", 3.0))
     boost_title_token = float(search_cfg.get("boost_title_token", 1.5))
     boost_heading = float(search_cfg.get("boost_heading_path", 1.0))
     boost_module = float(search_cfg.get("boost_module_inferred", 1.0))
+    boost_sym_topic = float(search_cfg.get("boost_symbol_topic", 6.0))
+    boost_sym_chunk = float(search_cfg.get("boost_symbol_chunk", 4.0))
+    boost_method_in_text = float(search_cfg.get("boost_method_in_text", 5.0))
 
     # Normalize query tokens for boosting checks. Keep both ordered tokens
     # for phrase matching and a set for quick membership checks.
@@ -280,6 +490,24 @@ def search(
         # so startswith is a no-op for them.
         if inferred_module and module.lower().startswith(inferred_module.lower()):
             base += boost_module
+
+        # C-lite symbol rerank. Topic-level is the workhorse: the face methods
+        # GetFaceIdFromPoint (chunk 14142) and PickFaceFromId (chunk 14136)
+        # share topic 2385 ("Pick Object") but live in different chunks — only
+        # the topic boost co-locates them. Chunk boost is a weaker second tier
+        # for the case where a method's own topic wasn't matched. The
+        # exact-method-name-in-text boost is an independent signal that stacks
+        # on top of either. The short/title-only demotion kills 60-char nav
+        # fragments that otherwise ride generic title-token matches to the top.
+        text_lc = (r["text"] or "").lower()
+        if r["topic_id"] in boost_topic_ids:
+            base += boost_sym_topic
+        elif r["chunk_id"] in boost_chunk_ids:
+            base += boost_sym_chunk
+        if matched_symbols_lc and any(s in text_lc for s in matched_symbols_lc):
+            base += boost_method_in_text
+        if len(text_lc.strip()) < 80:
+            base -= 2.0
 
         snippet = _make_snippet(r["text"] or "", q_tokens, int(search_cfg.get("snippet_max_chars", 240)))
         hit = {
@@ -370,8 +598,22 @@ def main() -> int:
         return 3
 
     if args.json:
-        print(json.dumps({"query": args.query, "expanded": expand_query(args.query), "hits": hits},
-                         ensure_ascii=False, indent=2))
+        analysis = analyze_query(args.query)
+        matched = match_symbols(build_symbol_patterns(analysis))
+        print(json.dumps({
+            "query": args.query,
+            "expanded": expand_query(args.query),
+            "analysis": {
+                "intents": sorted(analysis.intents),
+                "entities": sorted(analysis.entities),
+                "weak_hints": sorted(analysis.weak_hints),
+                "module_hint": analysis.module_hint,
+                "has_chinese": analysis.has_chinese,
+                "is_api_like": analysis.is_api_like,
+            },
+            "matched_symbols": matched,
+            "hits": hits,
+        }, ensure_ascii=False, indent=2))
     else:
         print_human(hits, args.query)
     return 0

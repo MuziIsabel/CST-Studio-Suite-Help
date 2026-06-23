@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html as html_lib
+import json
 import os
 import re
 import sqlite3
@@ -62,6 +63,43 @@ PRESERVE_WS_TAGS = {"pre"}
 # RoboHelp inline TOC breadcrumb: addTocInfo("a\nb\nc")
 _ADDTOCINFO_RE = re.compile(r'addTocInfo\s*\(\s*"((?:[^"\\]|\\.)*)"', re.DOTALL)
 _ADDTOCINFO_RE_SINGLE = re.compile(r"addTocInfo\s*\(\s*'((?:[^'\\]|\\.)*)'", re.DOTALL)
+
+# VBA API method extraction. Used to populate data/symbols.json (an anti-phantom
+# recall set for search.py — see reference.md "Build artifact: symbols.json").
+# Scoped to VBA_3D + VBA_DES: the Python module is tutorial prose with no
+# cst.* dotted API symbols (validated: 0 across 153 chunks), so extracting it
+# gains nothing in v1. Variant A of the validated regex: 1,361 unique symbols,
+# 0 real false positives (the 47 heuristic suspects like GetMu/SetDeembedding
+# are all genuine CST methods).
+# Dual anchor: CST docs render some methods as `GetNumberOfPickedFaces int
+# Returns ...` (doc-table form, no paren) — the `\s+<type>` arm catches those;
+# the `\s*\(` arm catches the normal call form `GetFaceIdFromPoint(...)`.
+SYMBOL_MODULES = ("VBA_3D", "VBA_DES")
+SYMBOL_RE = re.compile(
+    r"\b(Get|Pick|Set|Change|Create|Delete|Export|Import|Add|Remove|Reset|Rename|"
+    r"Execute|Read|Write|Store|Retrieve|Update|Calculate|Compute|Assign|Apply|"
+    r"Activate|Deactivate|Define|Query)[A-Z][A-Za-z0-9_]*"
+    r"(?:\s*\(|\s+(?:int|string|double|bool|long|float|object|variant|void)\b)"
+)
+
+
+def extract_symbols(text: str) -> list[str]:
+    """Return API method names found in one chunk's text, de-duplicated,
+    order-preserving. Strips the trailing anchor (either `(` alone, ` (` with
+    a leading space, or the matched type keyword) so the stored symbol is a
+    bare identifier like `GetCurveLimit` / `GetNumberOfPickedFaces`.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in SYMBOL_RE.finditer(text):
+        # The identifier is the leading run of [A-Za-z0-9_]; everything after
+        # (spaces, '(', type keyword) is anchor and is dropped. This is robust
+        # to both `Name(`, `Name (`, and `Name int` match shapes.
+        sym = re.match(r"[A-Za-z0-9_]+", m.group(0)).group(0)
+        if sym not in seen:
+            seen.add(sym)
+            out.append(sym)
+    return out
 
 # Filename patterns that are RoboHelp runtime shells, not real topics.
 _SKIP_FILENAMES = {
@@ -588,6 +626,7 @@ def build(
 
     FTS_BATCH = 500
     fts_rows: list[tuple] = []
+    symbols_out: list[dict] = []  # API method names → data/symbols.json
     seen = 0
 
     def flush_fts() -> None:
@@ -643,6 +682,17 @@ def build(
                 chunk_id, topic_id, topic.title, topic.module,
                 topic.toc_path or "", heading_path or "", text,
             ))  # rowid=chunk_id aligns fts with chunks.id
+            # Extract API method names for symbols.json (only VBA modules —
+            # see SYMBOL_MODULES). Cheap: runs once per qualifying chunk.
+            if topic.module in SYMBOL_MODULES:
+                for sym in extract_symbols(text):
+                    symbols_out.append({
+                        "symbol": sym,
+                        "module": topic.module,
+                        "topic_id": topic_id,
+                        "chunk_id": chunk_id,
+                        "title": topic.title,
+                    })
             if len(fts_rows) >= FTS_BATCH:
                 flush_fts()
         if verbose and seen % 200 == 0:
@@ -655,6 +705,22 @@ def build(
     except sqlite3.OperationalError:
         pass
     conn.close()
+
+    # Write data/symbols.json atomically with the DB swap, so both artifacts
+    # land together (a failed build leaves neither). Only on a FULL build:
+    # --limit/--module produce a partial symbol set that would silently break
+    # anti-phantom recall, so skip emission then (mirrors the
+    # --allow-partial-index guard in main()). Written BEFORE os.replace so the
+    # JSON is on disk by the time the DB commits.
+    if limit is None and only_module is None:
+        sym_tmp = DATA_DIR / "symbols.json.tmp"
+        with open(sym_tmp, "w", encoding="utf-8") as f:
+            json.dump(
+                sorted(symbols_out, key=lambda s: (s["symbol"], s["chunk_id"])),
+                f,
+                ensure_ascii=False,
+            )
+        os.replace(str(sym_tmp), str(DATA_DIR / "symbols.json"))
 
     stats.elapsed_sec = time.time() - start
     os.replace(str(tmp_db), str(final_db))

@@ -35,18 +35,34 @@ cst-studio-suite-help/            (this Skill's own directory)
 
 ## Workflow
 
-Run every command from this Skill's own directory (the folder containing this
-`SKILL.md`), so the relative paths below resolve. Always quote any Windows
-path that contains spaces — the CST install path lives under
-`C:\Program Files (x86)\...` and contains spaces and parentheses. The Skill's
-own script paths contain no spaces, so they need no quotes.
+**Resolve the Skill directory first.** Every command below uses an absolute
+path to this Skill's scripts so it works no matter what your current directory
+is. Compute the Skill root once (it is the folder that contains this
+`SKILL.md`):
+
+```powershell
+# This SKILL.md sits in the Skill root. Use the directory you discovered
+# this Skill in. On Windows PowerShell, for example:
+$skill = "C:\Users\<you>\.cursor\skills\cst-studio-suite-help"
+```
+
+Then run every command as `python "$skill\scripts\<name>.py" ...`. Do **not**
+run `python scripts/search.py` from your workspace root — that resolves
+relative to the wrong directory and fails with
+`can't open file '...workspace\scripts\search.py'`. The scripts self-locate
+their own DB and config via `Path(__file__).resolve()`, so they work from any
+cwd once given an absolute path.
+
+Always quote any Windows path that contains spaces — the CST install path lives
+under `C:\Program Files (x86)\...` and contains spaces and parentheses. The
+Skill's own script paths contain no spaces, so they need no quotes.
 
 ### 1. Ensure the local index exists
 
 First-time setup (run once after cloning):
 
 ```powershell
-python install.py
+python "$skill\install.py"
 ```
 
 `install.py` locates the CST help root, builds the SQLite FTS5 index, and runs a
@@ -54,8 +70,8 @@ self-test. Re-run it whenever the help install changes or after parser/schema
 updates. You may also call the steps individually:
 
 ```powershell
-python scripts/locate_cst.py
-python scripts/build_index.py
+python "$skill\scripts\locate_cst.py"
+python "$skill\scripts\build_index.py"
 ```
 
 If `locate_cst.py` prints the default CST path, `build_index.py` will pick it up
@@ -64,8 +80,8 @@ automatically.
 ### 2. Search before answering
 
 ```powershell
-python scripts/search.py "waveguide port" --top 8
-python scripts/search.py "离散端口" --top 8
+python "$skill\scripts\search.py" "waveguide port" --top 8
+python "$skill\scripts\search.py" "离散端口" --top 8
 ```
 
 `search.py` expands common Chinese CST terms to English before FTS, returns
@@ -75,11 +91,14 @@ and `local_path`. Prefer `--json` for agent consumption.
 ### 3. Read the most relevant excerpt
 
 ```powershell
-python scripts/show_topic.py --chunk-id 12
-python scripts/show_topic.py --topic-id 5 --context-chunks 2
+python "$skill\scripts\show_topic.py" --chunk-id 12
+python "$skill\scripts\show_topic.py" --topic-id 5 --max-chunks 2
 ```
 
-Read only what you need — do not dump whole topics.
+`--context-chunks N` adds N neighbor chunks when used with `--chunk-id`. To
+cap a topic, use `--max-chunks N` with `--topic-id` (combining
+`--context-chunks` with `--topic-id` is ignored with a warning). Read only what
+you need — do not dump whole topics.
 
 ### 4. Answer with citations
 
@@ -93,11 +112,33 @@ large blocks of CST vendor text into the answer or into any project file.
 ### 5. Optional: open the original page
 
 ```powershell
-python scripts/open_topic.py --topic-id 5
+python "$skill\scripts\open_topic.py" --topic-id 5
 ```
 
 Useful when the user wants to see full context, screenshots, or interactive
 examples that are not captured in the index.
+
+## API Query Strategy
+
+For CST VBA API questions (especially in Chinese), search runs an automatic
+intent→symbol pipeline — you do not need to guess English keywords:
+
+1. The query is parsed into **intents** (`获取`/`拾取`/`设置`/...) × **entities**
+   (`面`/`边`/`曲线`/...).
+2. Glob patterns are generated (e.g. `获取面id` → `Get*Face*`).
+3. Patterns are matched against `data/symbols.json` (real CST method names only
+   — no phantom methods). This requires a recent `build_index.py` run to have
+   emitted the sidecar.
+4. Matched symbols both expand the FTS query and drive rerank: a hit whose
+   topic contains a matched symbol gets +6.0; an exact method name in the chunk
+   text gets +5.0.
+
+So a question like `cst vba 怎么获取面 id` lands on the `Pick Object` topic,
+which owns `GetFaceIdFromPoint`, `GetPickedFaceByIndex`, `PickFaceFromId`. Read
+the top hit with `--chunk-id <id> --context-chunks 2` to see the surrounding
+methods. If the symbols sidecar is missing, search still works (TERM_MAP
+anchors handle the common cases) but without the symbol rerank — re-run
+`build_index.py` to restore it.
 
 ## Behavior Rules
 
