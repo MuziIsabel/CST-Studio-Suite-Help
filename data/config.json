@@ -1,5 +1,5 @@
 {
-  "cst_help_root": "C:\\Program Files (x86)\\CST Studio Suite 2023\\Online Help",
+  "cst_help_root": "C:/Program Files (x86)/CST Studio Suite 2023/Online Help",
   "cst_version": "2023",
   "index_db": "cst_help_2023.sqlite",
   "build": {
@@ -17,18 +17,45 @@
       "mathjax"
     ],
     "skip_extensions": [
-      ".png", ".gif", ".jpg", ".jpeg", ".svg", ".ico", ".bmp",
-      ".css", ".js",
-      ".pdf", ".zip",
-      ".woff", ".woff2", ".ttf", ".eot",
+      ".png",
+      ".gif",
+      ".jpg",
+      ".jpeg",
+      ".svg",
+      ".ico",
+      ".bmp",
+      ".css",
+      ".js",
+      ".pdf",
+      ".zip",
+      ".woff",
+      ".woff2",
+      ".ttf",
+      ".eot",
       ".inv"
     ],
     "include_robohelp_modules": [
-      "3D", "CHI", "DES",
-      "EXP_CBL", "EXP_DES", "EXP_HF", "EXP_LF", "EXP_MP", "EXP_PCB", "EXP_PD",
-      "Filter_Designer_3D", "PCB", "Python", "VBA_3D", "VBA_DES"
+      "3D",
+      "CHI",
+      "DES",
+      "EXP_CBL",
+      "EXP_DES",
+      "EXP_HF",
+      "EXP_LF",
+      "EXP_MP",
+      "EXP_PCB",
+      "EXP_PD",
+      "Filter_Designer_3D",
+      "PCB",
+      "Python",
+      "VBA_3D",
+      "VBA_DES"
     ],
-    "include_standalone_dirs": ["FEST3D", "SPARK3D", "IdEM"]
+    "include_standalone_dirs": [
+      "FEST3D",
+      "SPARK3D",
+      "IdEM"
+    ]
   },
   "search": {
     "default_top": 8,
